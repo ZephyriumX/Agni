@@ -218,6 +218,12 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
     reg_limiter = auth.RateLimiter(settings.register_per_hour, 3600)
     login_limiter = auth.RateLimiter(settings.login_per_10min, 600)
     recover_limiter = auth.RateLimiter(10, 3600)
+    # Per-account limits hold however many IPs an attacker spreads over. They sit in front of the database
+    # lockout (max_failed_logins) and also cover e-mails with no account, so probing costs no DB work.
+    account_login_limiter = auth.RateLimiter(
+        settings.login_per_account_10min, 600, "too many sign-in attempts for this account; try again in a few minutes")
+    account_recover_limiter = auth.RateLimiter(
+        settings.recover_per_account_hour, 3600, "too many reset attempts for this account; try again later")
 
     app.add_middleware(BodyLimit, limit=settings.max_body_bytes)
     if settings.cors_origins:
@@ -270,14 +276,14 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
         if settings.auth_mode != "token":
             raise HTTPException(404, "registration is only available in token auth mode")
         auth.check_registration_key(settings, x_registration_key)
-        reg_limiter.check(request.client.host if request.client else "?")
+        reg_limiter.check(_ip(request))
         tok = auth.new_token()
         u = store.create_user(auth.hash_token(tok), req.prakriti_type)
         return RegisterResponse(user_id=u["user_id"], token=tok)
 
     # ---------------------------------------------------------------- accounts (e-mail + password)
     def _ip(request: Request) -> str:
-        return request.client.host if request.client else "?"
+        return auth.client_ip(request, settings.trusted_proxy_hops)
 
     def _token_mode():
         if settings.auth_mode != "token":
@@ -333,7 +339,9 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
     def login(req: LoginRequest, request: Request):
         _token_mode()
         login_limiter.check(_ip(request))
-        a = store.get_auth_by_email(_norm_email(req.email))
+        email = _norm_email(req.email)
+        account_login_limiter.check(email)
+        a = store.get_auth_by_email(email)
         if a and _locked(a):
             raise HTTPException(429, "too many failed attempts; try again in a few minutes or reset your password")
         if not a or not auth.verify_password(req.password, a.get("password_hash")):
@@ -384,6 +392,7 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
         """Reset the password with the one-time recovery code; all devices are signed out."""
         _token_mode()
         recover_limiter.check(_ip(request))
+        account_recover_limiter.check(_norm_email(req.email))
         a = store.get_auth_by_email(_norm_email(req.email))
         ok = bool(a and a.get("recovery_hash")) and auth.hmac.compare_digest(
             a["recovery_hash"], auth.hash_recovery_code(req.recovery_code))
@@ -404,6 +413,7 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
         if not settings.email_enabled:
             raise HTTPException(501, "e-mail reset is not configured on this server; use your recovery code")
         recover_limiter.check(_ip(request))
+        account_recover_limiter.check(_norm_email(req.email))
         a = store.get_auth_by_email(_norm_email(req.email))
         if a and a.get("password_hash"):
             code = auth.new_reset_code()
@@ -421,6 +431,7 @@ def create_app(settings: Optional[Settings] = None, store=None) -> FastAPI:
     def reset(req: ResetRequest, request: Request):
         _token_mode()
         recover_limiter.check(_ip(request))
+        account_recover_limiter.check(_norm_email(req.email))
         a = store.get_auth_by_email(_norm_email(req.email))
         if not a or not store.consume_reset(a["user_id"], auth.hash_reset_code(a["user_id"], req.code)):
             raise HTTPException(401, "the code is wrong or has expired")
