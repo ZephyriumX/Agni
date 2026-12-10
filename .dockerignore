@@ -1,0 +1,11 @@
+# The API image only needs backend/ and db/ (see backend/Dockerfile). Keeping the rest out of the build
+# context makes builds faster and keeps app sources, media and local secrets out of the image layers.
+*
+!backend/
+!db/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.venv/
+**/.env
+**/.env.*
