@@ -348,8 +348,15 @@ class _ScanScreenState extends State<ScanScreen> {
     }
     if (_phase == Phase.recording)
       _progress = ((_now - _recT0) / scanSeconds).clamp(0.0, 1.0);
+    // The finger covers the camera on the BACK of the phone, so a buzz tells the user the signal is
+    // good without them having to look at the screen.
+    final ready = _canStart;
+    if (ready && !_wasReady) HapticFeedback.selectionClick();
+    _wasReady = ready;
     if (mounted) setState(() {});
   }
+
+  bool _wasReady = false;
 
   bool get _canStart =>
       _phase == Phase.ready &&
@@ -365,6 +372,7 @@ class _ScanScreenState extends State<ScanScreen> {
     _lostSince = -1;
     _progress = 0;
     _capReport = null;
+    HapticFeedback.mediumImpact();
     setState(() {
       _phase = Phase.recording;
       _result = null;
@@ -373,6 +381,7 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 
   void _abort(String msg) {
+    HapticFeedback.heavyImpact();
     _t.clear();
     _red.clear();
     _green.clear();
@@ -388,6 +397,8 @@ class _ScanScreenState extends State<ScanScreen> {
     // Judge the REAL sensor timestamps first. A capture that is certain to be rejected is not uploaded.
     final rep = evaluateTimestamps(_t, _cfg);
     _capReport = rep;
+    HapticFeedback
+        .mediumImpact(); // recording finished: the finger can be lifted
     if (rep.status == CaptureStatus.fail) {
       await PpgCamera.stop();
       WakelockPlus.disable();
@@ -471,40 +482,148 @@ class _ScanScreenState extends State<ScanScreen> {
   }
 
   // ------------------------------------------------------------------ build
+  /// Leaving now would throw away a recording in progress (or its pending upload): ask first.
+  bool get _busy => _phase == Phase.recording || _phase == Phase.uploading;
+
+  Future<void> _confirmLeave() async {
+    final recording = _phase == Phase.recording;
+    final leave = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        icon: const Icon(Icons.warning_amber_rounded),
+        title: Text(recording ? 'Stop this scan?' : 'Leave while analysing?'),
+        content: Text(recording
+            ? 'The recording so far will be discarded.'
+            : 'The result is still being analysed. If you leave, it will not be shown here.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Keep going')),
+          TextButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Leave')),
+        ],
+      ),
+    );
+    if (leave == true && mounted) {
+      if (_phase == Phase.recording) _abort('Scan cancelled.');
+      Navigator.pop(context, _result);
+    }
+  }
+
+  int get _step => switch (_phase) {
+        Phase.init || Phase.blocked => 0,
+        Phase.ready => 1,
+        Phase.recording => 2,
+        Phase.uploading || Phase.done => 3,
+      };
+
   @override
   Widget build(BuildContext context) {
     final live = _phase == Phase.ready || _phase == Phase.recording;
-    return Scaffold(
-      appBar: AppBar(title: const Text('New scan')),
-      body: ListView(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 24),
-          children: [
+    // One key per stage so the content cross-fades between stages, but not on every frame.
+    final stage = switch (_phase) {
+      Phase.init || Phase.blocked => 'setup',
+      Phase.ready || Phase.recording => 'live',
+      Phase.uploading => 'upload',
+      Phase.done => 'done',
+    };
+    return PopScope(
+      canPop: !_busy,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _confirmLeave();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: const Text('New scan'),
+          bottom: PreferredSize(
+            preferredSize: const Size.fromHeight(36),
+            child: _ScanSteps(current: _step, blocked: _phase == Phase.blocked),
+          ),
+        ),
+        body: AnimatedSwitcher(
+          duration: Motion.of(context, Motion.normal),
+          child: ListView(key: ValueKey(stage), padding: Space.page, children: [
             if (_phase == Phase.blocked) ..._blocked(),
-            if (_phase == Phase.init) _initView(),
+            if (_phase == Phase.init)
+              const _StageMessage(
+                  icon: Icons.photo_camera_outlined,
+                  title: 'Preparing the camera…',
+                  text:
+                      'Checking which back camera can read your pulse fastest.'),
             if (live) ..._liveView(),
-            if (_phase == Phase.uploading) _uploadingView(),
+            if (_phase == Phase.uploading)
+              const _StageMessage(
+                  icon: Icons.insights_outlined,
+                  title: 'Analysing your pulse…',
+                  text:
+                      'You can lift your finger. If the server was asleep this can take up to a minute.'),
             if (_phase == Phase.done) ..._doneView(),
           ]),
+        ),
+        bottomNavigationBar: _actionBar(),
+      ),
     );
   }
 
-  Widget _initView() => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 48),
-        child: Column(children: [
-          CircularProgressIndicator(),
-          SizedBox(height: 16),
-          Text('Preparing the camera…'),
-        ]),
-      );
-
-  Widget _uploadingView() => const Padding(
-        padding: EdgeInsets.symmetric(vertical: 48),
-        child: Column(children: [
-          CircularProgressIndicator(),
-          SizedBox(height: 16),
-          Text('Uploading and analysing…'),
-        ]),
-      );
+  /// Primary actions stay pinned at the bottom, so Start is reachable without scrolling past the
+  /// form while a finger is on the camera.
+  Widget? _actionBar() {
+    final cs = Theme.of(context).colorScheme;
+    final List<Widget> children;
+    switch (_phase) {
+      case Phase.ready:
+        children = [
+          FilledButton.icon(
+            onPressed: _canStart ? _start : null,
+            icon: const Icon(Icons.favorite),
+            label: Text(_canStart
+                ? 'Start $scanSeconds s scan'
+                : 'Waiting for a steady signal…'),
+          ),
+        ];
+      case Phase.recording:
+        children = [
+          OutlinedButton.icon(
+            icon: const Icon(Icons.stop_circle_outlined),
+            onPressed: () => _abort('Scan cancelled.'),
+            label: const Text('Cancel scan'),
+          ),
+        ];
+      case Phase.done:
+        children = [
+          FilledButton(
+              onPressed: () => Navigator.pop(context, _result),
+              child: const Text('Done')),
+          const SizedBox(height: Space.sm),
+          OutlinedButton.icon(
+              icon: const Icon(Icons.refresh),
+              label: const Text('Scan again'),
+              onPressed: _init),
+        ];
+      case Phase.blocked:
+        children = [
+          FilledButton.icon(
+              icon: const Icon(Icons.refresh),
+              label: const Text('Retry'),
+              onPressed: _init),
+        ];
+      case Phase.init:
+      case Phase.uploading:
+        return null;
+    }
+    return Material(
+      color: cs.surfaceContainer,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding:
+              const EdgeInsets.fromLTRB(Space.lg, Space.md, Space.lg, Space.md),
+          child: Column(mainAxisSize: MainAxisSize.min, children: children),
+        ),
+      ),
+    );
+  }
 
   String get _platformName => switch (defaultTargetPlatform) {
         TargetPlatform.iOS => 'iOS (AVFoundation)',
@@ -523,11 +642,6 @@ class _ScanScreenState extends State<ScanScreen> {
             icon: Icons.photo_camera_back,
             child: _cameraList(_capsObj!, (key) => _selectCamera(key)),
           ),
-        FilledButton.icon(
-            icon: const Icon(Icons.refresh),
-            label: const Text('Retry'),
-            onPressed: _init),
-        const SizedBox(height: 8),
         if (_cameraKey != null)
           OutlinedButton(
               onPressed: () => _selectCamera(null),
@@ -564,52 +678,54 @@ class _ScanScreenState extends State<ScanScreen> {
     final secondsLeft = (scanSeconds * (1 - _progress)).ceil();
     final hint = _mon.hint();
     return [
-      SectionCard(
-        title: 'Camera',
-        icon: Icons.photo_camera,
-        trailing: TextButton(
-            onPressed: recording ? null : _openCameraSheet,
-            child: const Text('Change')),
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          Text(cam?.label ?? 'Camera ${_startInfo?['cameraKey'] ?? ''}',
-              style: const TextStyle(fontWeight: FontWeight.w600)),
-          const SizedBox(height: 4),
-          Wrap(spacing: 8, runSpacing: 6, children: [
-            Chip(
-              visualDensity: VisualDensity.compact,
-              avatar: const Icon(Icons.speed, size: 16),
-              label: Text(_fpsLive > 0
-                  ? '${_fpsLive.toStringAsFixed(1)} fps live'
-                  : '${cam?.speedLabel ?? '? fps'}'),
-            ),
-            Chip(
-              visualDensity: VisualDensity.compact,
-              avatar: Icon(
-                  cam?.hasFlash == false ? Icons.flash_off : Icons.flash_on,
-                  size: 16),
-              label: Text(cam?.hasFlash == false ? 'No flash' : 'Flash on'),
-            ),
-            Chip(
-              visualDensity: VisualDensity.compact,
-              avatar: const Icon(Icons.exposure, size: 16),
-              label: Text(_startInfo?['manualExposure'] == true
-                  ? 'Manual exposure'
-                  : 'Auto exposure'),
-            ),
-          ]),
-          if (_cameraKey == null)
-            Padding(
-              padding: const EdgeInsets.only(top: 6),
-              child: Text('Automatic selection',
-                  style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
-            ),
-        ]),
-      ),
       if (!recording)
         SectionCard(
+          title: 'Camera',
+          icon: Icons.photo_camera,
+          trailing: TextButton(
+              onPressed: recording ? null : _openCameraSheet,
+              child: const Text('Change')),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(cam?.label ?? 'Camera ${_startInfo?['cameraKey'] ?? ''}',
+                style: const TextStyle(fontWeight: FontWeight.w600)),
+            const SizedBox(height: 4),
+            Wrap(spacing: 8, runSpacing: 6, children: [
+              Chip(
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.speed, size: 16),
+                label: Text(_fpsLive > 0
+                    ? '${_fpsLive.toStringAsFixed(1)} fps live'
+                    : cam?.speedLabel ?? '? fps'),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                    cam?.hasFlash == false ? Icons.flash_off : Icons.flash_on,
+                    size: 16),
+                label: Text(cam?.hasFlash == false ? 'No flash' : 'Flash on'),
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                avatar: const Icon(Icons.exposure, size: 16),
+                label: Text(_startInfo?['manualExposure'] == true
+                    ? 'Manual exposure'
+                    : 'Auto exposure'),
+              ),
+            ]),
+            if (_cameraKey == null)
+              Padding(
+                padding: const EdgeInsets.only(top: 6),
+                child: Text('Automatic selection',
+                    style: TextStyle(fontSize: 12, color: cs.onSurfaceVariant)),
+              ),
+          ]),
+        ),
+      if (!recording)
+        const SectionCard(
           title: 'How to scan',
           icon: Icons.touch_app,
-          child: const Column(children: [
+          child: Column(children: [
             StepRow(
                 n: 1,
                 text:
@@ -630,6 +746,7 @@ class _ScanScreenState extends State<ScanScreen> {
           icon: Icons.tune,
           child: _detailsForm(),
         ),
+      if (recording) _countdown(secondsLeft),
       InfoBanner(
         tone: _mon.finger
             ? (_canStart || recording
@@ -642,15 +759,25 @@ class _ScanScreenState extends State<ScanScreen> {
                 ? 'Recording: keep still.'
                 : (_canStart ? 'Good signal. Ready to scan.' : 'Hold still…')),
       ),
+      if (!recording)
+        _SignalChecks(checks: [
+          ('Finger covers camera and flash', _mon.finger),
+          ('Held steady for 2 seconds', _mon.stableSeconds(_now) > 2.0),
+          ('Brightness in range', _mon.finger && _mon.exposureOk),
+        ]),
       SectionCard(
         padding: const EdgeInsets.all(8),
         child: Column(children: [
-          SizedBox(
-            height: 170,
-            child: CustomPaint(
-                painter: WaveformPainter(_mon.displayPpg(), _mon.displayApg(),
-                    Colors.deepOrange, Colors.indigo),
-                size: Size.infinite),
+          Semantics(
+            label: 'Live pulse waveform',
+            image: true,
+            child: SizedBox(
+              height: 170,
+              child: CustomPaint(
+                  painter: WaveformPainter(_mon.displayPpg(), _mon.displayApg(),
+                      cs.primary, cs.tertiary),
+                  size: Size.infinite),
+            ),
           ),
           Padding(
             padding: const EdgeInsets.fromLTRB(4, 4, 4, 0),
@@ -660,47 +787,13 @@ class _ScanScreenState extends State<ScanScreen> {
           ),
         ]),
       ),
-      if (recording)
+      if (!recording)
         Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8),
-          child: Column(children: [
-            SizedBox(
-              width: 132,
-              height: 132,
-              child: Stack(alignment: Alignment.center, children: [
-                SizedBox(
-                    width: 132,
-                    height: 132,
-                    child: CircularProgressIndicator(
-                        value: _progress, strokeWidth: 9)),
-                Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text('$secondsLeft',
-                      style: const TextStyle(
-                          fontSize: 38, fontWeight: FontWeight.w800)),
-                  const Text('seconds left'),
-                ]),
-              ]),
-            ),
-            const SizedBox(height: 8),
-            Text(_status, textAlign: TextAlign.center),
-            TextButton(
-                onPressed: () => _abort('Scan cancelled.'),
-                child: const Text('Cancel')),
-          ]),
-        )
-      else ...[
-        FilledButton.icon(
-          onPressed: _canStart ? _start : null,
-          icon: const Icon(Icons.favorite),
-          label: const Text('Start $scanSeconds s scan'),
-        ),
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
+          padding: const EdgeInsets.only(bottom: Space.sm),
           child: Text(_status,
               textAlign: TextAlign.center,
-              style: TextStyle(color: cs.onSurfaceVariant)),
+              style: Theme.of(context).textTheme.bodySmall),
         ),
-      ],
       ExpansionTile(
         title: const Text('Capture diagnostics'),
         childrenPadding: const EdgeInsets.all(8),
@@ -716,6 +809,44 @@ class _ScanScreenState extends State<ScanScreen> {
         ],
       ),
     ];
+  }
+
+  Widget _countdown(int secondsLeft) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.lg),
+      child: Semantics(
+        label: '$secondsLeft seconds left. Keep still.',
+        liveRegion: secondsLeft % 10 == 0,
+        excludeSemantics: true,
+        child: Column(children: [
+          SizedBox(
+            width: 168,
+            height: 168,
+            child: Stack(alignment: Alignment.center, children: [
+              SizedBox.expand(
+                child: CircularProgressIndicator(
+                    value: _progress,
+                    strokeWidth: 12,
+                    strokeCap: StrokeCap.round),
+              ),
+              Column(mainAxisSize: MainAxisSize.min, children: [
+                Text('$secondsLeft',
+                    style: Theme.of(context).textTheme.displayMedium?.copyWith(
+                        fontWeight: FontWeight.w800,
+                        color: cs.primary,
+                        fontFeatures: AppText.tabular)),
+                Text('seconds left',
+                    style: TextStyle(color: cs.onSurfaceVariant)),
+              ]),
+            ]),
+          ),
+          const SizedBox(height: Space.md),
+          Text('Stay still and breathe normally',
+              style: Theme.of(context).textTheme.titleMedium),
+        ]),
+      ),
+    );
   }
 
   static const _mainTags = [
@@ -856,16 +987,14 @@ class _ScanScreenState extends State<ScanScreen> {
       if (res == null && _error != null)
         InfoBanner(
             tone: CaptureStatus.fail, icon: Icons.error_outline, text: _error!),
-      if (_capReport != null) _diagnostics(),
-      const SizedBox(height: 8),
-      FilledButton(
-          onPressed: () => Navigator.pop(context, _result),
-          child: const Text('Done')),
-      const SizedBox(height: 8),
-      OutlinedButton.icon(
-          icon: const Icon(Icons.refresh),
-          label: const Text('Scan again'),
-          onPressed: _init),
+      if (_capReport != null)
+        ExpansionTile(
+          title: const Text('Capture diagnostics'),
+          shape: const Border(),
+          collapsedShape: const Border(),
+          initiallyExpanded: _result == null,
+          children: [_diagnostics()],
+        ),
     ];
   }
 
@@ -937,5 +1066,140 @@ class _ScanScreenState extends State<ScanScreen> {
   void _openVajrasana() {
     final id = _result?['scan_id'] as String?;
     Navigator.pop(context, {'vajrasana_for': id});
+  }
+}
+
+/// Set up -> Finger -> Record -> Result, shown under the app bar so people know where they are.
+class _ScanSteps extends StatelessWidget {
+  final int current;
+  final bool blocked;
+  const _ScanSteps({required this.current, this.blocked = false});
+  static const _labels = ['Set up', 'Finger', 'Record', 'Result'];
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Semantics(
+      label: 'Step ${current + 1} of 4: ${_labels[current]}',
+      excludeSemantics: true,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(Space.lg, 0, Space.lg, Space.sm),
+        child: Row(children: [
+          for (var i = 0; i < _labels.length; i++) ...[
+            Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    AnimatedContainer(
+                      duration: Motion.of(context, Motion.normal),
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: blocked && i == current
+                            ? cs.error
+                            : i <= current
+                                ? cs.primary
+                                : cs.surfaceContainerHighest,
+                        borderRadius: BorderRadius.circular(Radii.pill),
+                      ),
+                    ),
+                    const SizedBox(height: Space.xs),
+                    Text(_labels[i],
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: i == current
+                                ? FontWeight.w700
+                                : FontWeight.w400,
+                            color: i == current
+                                ? cs.onSurface
+                                : cs.onSurfaceVariant)),
+                  ]),
+            ),
+            if (i < _labels.length - 1) const SizedBox(width: Space.sm),
+          ],
+        ]),
+      ),
+    );
+  }
+}
+
+/// The three things that must be true before a scan can start, ticked off live.
+class _SignalChecks extends StatelessWidget {
+  final List<(String, bool)> checks;
+  const _SignalChecks({required this.checks});
+
+  @override
+  Widget build(BuildContext context) {
+    final ok = StatusStyle.of(context, CaptureStatus.pass).fg;
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: Space.md, left: Space.xs),
+      child: Column(children: [
+        for (final (label, done) in checks)
+          Semantics(
+            label: '$label: ${done ? 'yes' : 'not yet'}',
+            excludeSemantics: true,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(vertical: Space.xxs),
+              child: Row(children: [
+                AnimatedSwitcher(
+                  duration: Motion.of(context, Motion.fast),
+                  child: Icon(
+                      done ? Icons.check_circle : Icons.radio_button_unchecked,
+                      key: ValueKey(done),
+                      size: 20,
+                      color: done ? ok : cs.outline),
+                ),
+                const SizedBox(width: Space.sm),
+                Expanded(
+                    child: Text(label,
+                        style: TextStyle(
+                            color: done ? cs.onSurface : cs.onSurfaceVariant))),
+              ]),
+            ),
+          ),
+      ]),
+    );
+  }
+}
+
+/// Centred icon + message for the short waiting stages (camera start-up, analysis).
+class _StageMessage extends StatelessWidget {
+  final IconData icon;
+  final String title, text;
+  const _StageMessage(
+      {required this.icon, required this.title, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: Space.xxl * 1.5),
+      child: Semantics(
+        liveRegion: true,
+        label: '$title $text',
+        excludeSemantics: true,
+        child: Column(children: [
+          SizedBox(
+            width: 88,
+            height: 88,
+            child: Stack(alignment: Alignment.center, children: [
+              const SizedBox.expand(
+                  child: CircularProgressIndicator(strokeWidth: 3)),
+              Icon(icon, size: 36, color: cs.primary),
+            ]),
+          ),
+          const SizedBox(height: Space.xl),
+          Text(title,
+              textAlign: TextAlign.center,
+              style: Theme.of(context).textTheme.titleLarge),
+          const SizedBox(height: Space.sm),
+          Text(text,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: cs.onSurfaceVariant)),
+        ]),
+      ),
+    );
   }
 }

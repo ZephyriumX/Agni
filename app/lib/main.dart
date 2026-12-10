@@ -13,23 +13,32 @@ import 'scan_screen.dart';
 import 'server_settings_screen.dart';
 import 'session.dart';
 import 'theme.dart';
+import 'widgets.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await Appearance
+      .load(); // avoid a light flash before a saved dark theme applies
   runApp(const AgniPulseApp());
 }
 
 class AgniPulseApp extends StatelessWidget {
   const AgniPulseApp({super.key});
   @override
-  Widget build(BuildContext context) => MaterialApp(
-        title: 'Agni-Pulse',
-        debugShowCheckedModeBanner: false,
-        theme: buildTheme(Brightness.light),
-        darkTheme: buildTheme(Brightness.dark),
-        themeMode: ThemeMode.system,
-        home: const RootGate(),
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+        valueListenable: Appearance.mode,
+        builder: (_, mode, __) => MaterialApp(
+          title: 'Agni-Pulse',
+          debugShowCheckedModeBanner: false,
+          theme: _light,
+          darkTheme: _dark,
+          themeMode: mode,
+          home: const RootGate(),
+        ),
       );
+
+  static final _light = buildTheme(Brightness.light);
+  static final _dark = buildTheme(Brightness.dark);
 }
 
 /// Decides what the user sees: sign-in, legacy upgrade, onboarding, or the app. Rebuilds whenever the
@@ -114,18 +123,30 @@ class _Splash extends StatelessWidget {
     return Scaffold(
       body: Center(
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          Icon(Icons.local_fire_department, size: 64, color: cs.primary),
+          ExcludeSemantics(
+            child: CircleAvatar(
+              radius: 44,
+              backgroundColor: cs.primaryContainer,
+              child: Icon(Icons.local_fire_department,
+                  size: 52, color: cs.onPrimaryContainer),
+            ),
+          ),
           const SizedBox(height: 16),
-          const Text('Agni-Pulse',
-              style: TextStyle(fontSize: 26, fontWeight: FontWeight.w800)),
+          Text('Agni-Pulse', style: Theme.of(context).textTheme.headlineMedium),
           const SizedBox(height: 24),
           const SizedBox(
               width: 28,
               height: 28,
               child: CircularProgressIndicator(strokeWidth: 3)),
           const SizedBox(height: 12),
-          Text('Connecting to your server…',
-              style: TextStyle(color: cs.onSurfaceVariant)),
+          Semantics(
+            liveRegion: true,
+            child: Text('Connecting to your server…',
+                style: TextStyle(color: cs.onSurfaceVariant)),
+          ),
+          const SizedBox(height: 4),
+          Text('A sleeping free server can take up to a minute.',
+              style: Theme.of(context).textTheme.bodySmall),
         ]),
       ),
     );
@@ -138,41 +159,63 @@ class _Offline extends StatelessWidget {
   const _Offline(
       {required this.error, required this.onRetry, required this.onOffline});
   @override
-  Widget build(BuildContext context) => Scaffold(
-        body: SafeArea(
-          child: ListView(padding: const EdgeInsets.all(24), children: [
-            const SizedBox(height: 24),
-            Icon(Icons.cloud_off,
-                size: 56, color: Theme.of(context).colorScheme.error),
-            const SizedBox(height: 12),
-            Text("Can't reach your server",
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final d = describeError(error);
+    return Scaffold(
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(Space.xl), children: [
+          const SizedBox(height: Space.xl),
+          Center(
+            child: CircleAvatar(
+                radius: 36,
+                backgroundColor: cs.errorContainer,
+                child: Icon(d.icon, size: 34, color: cs.onErrorContainer)),
+          ),
+          const SizedBox(height: Space.lg),
+          Semantics(
+            header: true,
+            child: Text("Can't reach your server",
                 textAlign: TextAlign.center,
                 style: Theme.of(context).textTheme.headlineSmall),
-            const SizedBox(height: 12),
-            SelectableText('$error', textAlign: TextAlign.center),
-            const SizedBox(height: 20),
-            FilledButton.icon(
-                onPressed: onRetry,
-                icon: const Icon(Icons.refresh),
-                label: const Text('Try again')),
-            const SizedBox(height: 10),
-            OutlinedButton.icon(
-              icon: const Icon(Icons.dns_outlined),
-              label: const Text('Server settings'),
-              onPressed: () async {
-                await Navigator.push<void>(
-                    context,
-                    MaterialPageRoute(
-                        builder: (_) => const ServerSettingsScreen()));
-                onRetry();
-              },
-            ),
-            TextButton(
-                onPressed: onOffline,
-                child: const Text('Continue offline (scans upload later)')),
-          ]),
-        ),
-      );
+          ),
+          const SizedBox(height: Space.sm),
+          Text(d.text,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: cs.onSurfaceVariant)),
+          const SizedBox(height: Space.xl),
+          FilledButton.icon(
+              onPressed: onRetry,
+              icon: const Icon(Icons.refresh),
+              label: const Text('Try again')),
+          const SizedBox(height: 10),
+          OutlinedButton.icon(
+            icon: const Icon(Icons.dns_outlined),
+            label: const Text('Server settings'),
+            onPressed: () async {
+              await Navigator.push<void>(
+                  context,
+                  MaterialPageRoute(
+                      builder: (_) => const ServerSettingsScreen()));
+              onRetry();
+            },
+          ),
+          TextButton(
+              onPressed: onOffline,
+              child: const Text('Continue offline (scans upload later)')),
+          ExpansionTile(
+            title: const Text('Details'),
+            shape: const Border(),
+            collapsedShape: const Border(),
+            children: [
+              SelectableText('$error',
+                  style: Theme.of(context).textTheme.bodySmall),
+            ],
+          ),
+        ]),
+      ),
+    );
+  }
 }
 
 /// Bottom navigation: Home · Insights · History · Diary · Profile. Tabs are built when first opened and kept.

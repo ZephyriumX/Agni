@@ -9,6 +9,7 @@ import 'format.dart';
 import 'onboarding.dart';
 import 'server_settings_screen.dart';
 import 'session.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 /// Account, personalisation, security, devices, server and about.
@@ -281,6 +282,7 @@ class _ProfileScreenState extends State<ProfileScreen> {
               title: 'App',
               icon: Icons.settings_outlined,
               child: Column(children: [
+                const _AppearancePicker(),
                 _tile(Icons.dns_outlined, 'Server & camera',
                     Uri.tryParse(_server)?.host ?? _server, () async {
                   await _push(const ServerSettingsScreen());
@@ -455,6 +457,45 @@ class _DevicesScreenState extends State<DevicesScreen> {
                   'To remove other devices, use "Sign out everywhere" in Profile, or change your password.'),
             ]);
           },
+        ),
+      );
+}
+
+/// Light / dark / follow the phone. Saved on this phone.
+class _AppearancePicker extends StatelessWidget {
+  const _AppearancePicker();
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<ThemeMode>(
+        valueListenable: Appearance.mode,
+        builder: (context, mode, _) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: Space.sm),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text('Appearance', style: Theme.of(context).textTheme.titleSmall),
+            const SizedBox(height: Space.sm),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<ThemeMode>(
+                showSelectedIcon: false,
+                segments: const [
+                  ButtonSegment(
+                      value: ThemeMode.system,
+                      icon: Icon(Icons.brightness_auto_outlined),
+                      label: Text('Auto')),
+                  ButtonSegment(
+                      value: ThemeMode.light,
+                      icon: Icon(Icons.light_mode_outlined),
+                      label: Text('Light')),
+                  ButtonSegment(
+                      value: ThemeMode.dark,
+                      icon: Icon(Icons.dark_mode_outlined),
+                      label: Text('Dark')),
+                ],
+                selected: {mode},
+                onSelectionChanged: (s) => Appearance.set(s.first),
+              ),
+            ),
+          ]),
         ),
       );
 }

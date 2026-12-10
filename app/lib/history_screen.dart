@@ -47,7 +47,7 @@ class _HistoryScreenState extends State<HistoryScreen> {
         future: _f,
         builder: (c, s) {
           if (s.connectionState != ConnectionState.done)
-            return const LoadingView();
+            return const SkeletonList();
           if (s.hasError) return ErrorView(error: s.error!, onRetry: _reload);
           final all = s.data!;
           if (all.isEmpty) {
