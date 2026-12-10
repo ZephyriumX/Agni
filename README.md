@@ -6,6 +6,8 @@
 See how your own body responds to meals, coffee, stress and simple practices, with nothing but a smartphone.
 
 [![backend tests](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml/badge.svg?branch=main)](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml)
+[![app](https://github.com/ZephyriumX/Agni/actions/workflows/app.yml/badge.svg?branch=main)](https://github.com/ZephyriumX/Agni/actions/workflows/app.yml)
+[![docker](https://github.com/ZephyriumX/Agni/actions/workflows/docker.yml/badge.svg?branch=main)](https://github.com/ZephyriumX/Agni/actions/workflows/docker.yml)
 ![Flutter](https://img.shields.io/badge/Flutter-3-02569B?logo=flutter&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.11-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-3ECF8E?logo=supabase&logoColor=white)
