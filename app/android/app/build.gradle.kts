@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -7,11 +9,11 @@ plugins {
 // Release signing. android/key.properties (git-ignored) points at the upload keystore; CI writes it from
 // GitHub Secrets, and you can create it locally (see docs/ANDROID_SETUP.md, "Release signing").
 // Without it, release builds fall back to the debug key so `flutter run --release` still works.
-val keystoreProperties = java.util.Properties()
+val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 val hasReleaseKeystore = keystorePropertiesFile.exists()
 if (hasReleaseKeystore) {
-    keystorePropertiesFile.inputStream().use { keystoreProperties.load(it) }
+    keystorePropertiesFile.inputStream().use { stream -> keystoreProperties.load(stream) }
 }
 
 android {
