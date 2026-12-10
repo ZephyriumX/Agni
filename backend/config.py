@@ -26,6 +26,9 @@ class Settings:
     register_per_hour: int = 30
     signup_open: bool = True                  # AGNI_SIGNUP_OPEN=0 closes self-service sign-up
     login_per_10min: int = 30                 # per client IP
+    login_per_account_10min: int = 10         # per e-mail, from any number of IPs (also for unknown e-mails)
+    recover_per_account_hour: int = 5         # per e-mail: recovery-code, forgot and reset-code attempts
+    trusted_proxy_hops: int = 0               # proxies in front of the app that append X-Forwarded-For (Render: 2)
     max_failed_logins: int = 8                # then the account is locked for lockout_minutes
     lockout_minutes: int = 15
     # optional SMTP for e-mailed password-reset codes (recovery codes work without it)
@@ -49,6 +52,10 @@ class Settings:
             cors_origins=_csv("AGNI_CORS_ORIGINS"),
             max_body_bytes=int(os.getenv("AGNI_MAX_BODY_BYTES", 2_000_000)),
             capture=CaptureConfig.from_env(),
+            login_per_10min=int(os.getenv("AGNI_LOGIN_PER_10MIN", 30)),
+            login_per_account_10min=int(os.getenv("AGNI_LOGIN_PER_ACCOUNT_10MIN", 10)),
+            recover_per_account_hour=int(os.getenv("AGNI_RECOVER_PER_ACCOUNT_HOUR", 5)),
+            trusted_proxy_hops=int(os.getenv("AGNI_TRUSTED_PROXY_HOPS", 0)),
             signup_open=os.getenv("AGNI_SIGNUP_OPEN", "1").lower() not in ("0", "false", "no"),
             smtp_host=os.getenv("AGNI_SMTP_HOST", ""),
             smtp_port=int(os.getenv("AGNI_SMTP_PORT", 587)),
@@ -64,6 +71,8 @@ class Settings:
         return bool(self.smtp_host)
 
     def validate(self) -> None:
+        if self.trusted_proxy_hops < 0:
+            raise RuntimeError("AGNI_TRUSTED_PROXY_HOPS must be 0 or more")
         if self.storage == "memory" and self.env == "production":
             raise RuntimeError("AGNI_STORAGE=memory is not allowed when AGNI_ENV=production")
         if self.storage == "postgres" and not self.database_url:

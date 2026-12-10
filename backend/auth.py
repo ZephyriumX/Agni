@@ -135,16 +135,53 @@ def send_email(settings: Settings, to: str, subject: str, body: str) -> None:
 
 
 class RateLimiter:
-    def __init__(self, n: int, per_s: float):
-        self.n, self.per_s, self.hits = n, per_s, defaultdict(deque)
+    """In-process sliding-window limiter: at most `n` hits per `per_s` seconds for each key.
+
+    Keys are client IPs or normalised e-mails, so an attacker can create many of them; idle keys are swept
+    out every `sweep_every` checks to keep memory bounded."""
+
+    def __init__(self, n: int, per_s: float, detail: str = "too many requests", sweep_every: int = 1000):
+        self.n, self.per_s, self.detail, self.sweep_every = n, per_s, detail, sweep_every
+        self.hits: dict = defaultdict(deque)
+        self._checks = 0
+
+    def _sweep(self, now: float) -> None:
+        for k in [k for k, q in self.hits.items() if not q or now - q[-1] > self.per_s]:
+            del self.hits[k]
 
     def check(self, key: str) -> None:
-        now, q = time.monotonic(), self.hits[key]
+        now = time.monotonic()
+        self._checks += 1
+        if self._checks % self.sweep_every == 0:
+            self._sweep(now)
+        q = self.hits[key]
         while q and now - q[0] > self.per_s:
             q.popleft()
         if len(q) >= self.n:
-            raise HTTPException(429, "too many requests")
+            raise HTTPException(429, self.detail, headers={"Retry-After": str(max(1, int(self.per_s - (now - q[0])) + 1))})
         q.append(now)
+
+
+def client_ip(request: Request, trusted_proxy_hops: int) -> str:
+    """The client address to rate-limit on.
+
+    Every proxy APPENDS the address it received the connection from to X-Forwarded-For, and nothing strips what
+    the client sent, so only the rightmost `trusted_proxy_hops` entries were written by infrastructure we trust;
+    anything to their left is client-controlled. With N trusted hops in front of the app the real client is the
+    N-th entry from the right. Render's chain is client -> Cloudflare -> Render proxy -> app, and its proxy keeps
+    the incoming header, so on Render the header reads "<spoofed...>, <client>, <cloudflare edge>": 2 hops.
+    0 hops (the default) ignores the header and uses the TCP peer, which is right when nothing sits in front.
+    """
+    peer = request.client.host if request.client else "?"
+    if trusted_proxy_hops <= 0:
+        return peer
+    raw = ",".join(request.headers.getlist("x-forwarded-for"))
+    hosts = [h.strip() for h in raw.split(",") if h.strip()]
+    if not hosts:
+        return peer
+    # A header shorter than the proxy chain means fewer hops appended than expected; its leftmost entry is
+    # then still one a trusted proxy wrote (the client's own value would sit further left).
+    return hosts[-min(trusted_proxy_hops, len(hosts))][:64]
 
 
 _jwks_client = None
