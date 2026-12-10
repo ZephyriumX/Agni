@@ -48,16 +48,54 @@ flutter build apk --debug        # build/app/outputs/flutter-apk/app-debug.apk
 flutter build apk --release --dart-define=API_BASE_URL=https://<your-api>.onrender.com
 ```
 The release APK (`build/app/outputs/flutter-apk/app-release.apk`) can be copied to any phone and installed without a
-cable. It is signed with Flutter's debug key unless you configure your own; fine for a demo, not for the Play Store.
+cable. It is signed with Flutter's debug key unless you configure your own (section 5); fine for a demo, not for the Play Store.
 For cloud hosting and wireless use see **`docs/REMOTE_ACCESS.md`**.
 Kotlin selection tests (no phone needed): `cd android && ./gradlew :ppg_camera:testDebugUnitTest`.
 
-## 5. First scan
+## 5. Release signing
+
+Release APKs are signed with Flutter's debug key unless an **upload keystore** is configured. Debug-signed builds
+install fine for testing, but every machine has a different debug key (so updates fail to install over each other) and
+the Play Store rejects them. Create the keystore **once** and keep it safe: if you lose it you can never publish an
+update to the same app.
+
+**1. Create the keystore** (needs a JDK; Android Studio ships one):
+```bash
+keytool -genkeypair -v -keystore agni-upload.jks -storetype JKS \
+  -keyalg RSA -keysize 2048 -validity 10000 -alias upload
+```
+Store `agni-upload.jks` and both passwords in a password manager. Never commit it (`*.jks` is git-ignored).
+
+**2. Add four repository secrets** in GitHub → *Settings* → *Secrets and variables* → *Actions* → *New repository secret*:
+
+| Secret | Value |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | the keystore as base64: `base64 -w0 agni-upload.jks` (Linux), `base64 -i agni-upload.jks` (macOS), or `[Convert]::ToBase64String([IO.File]::ReadAllBytes("agni-upload.jks"))` (PowerShell) |
+| `ANDROID_KEYSTORE_PASSWORD` | the keystore password |
+| `ANDROID_KEY_ALIAS` | `upload` (or the alias you chose) |
+| `ANDROID_KEY_PASSWORD` | the key password (same as the keystore password if `keytool` did not ask separately) |
+
+Optional *variable* (same page, *Variables* tab): `API_BASE_URL`, e.g. `https://agni-pulse-api.onrender.com`, baked into
+CI builds as the default server address.
+
+The `app` workflow then signs every release APK with that key and checks the signature with `apksigner`. Download the
+APK from the run's **Artifacts** section (kept 14 days). Without the secrets (or on pull requests from forks, which
+never see secrets) the build still runs as a check, debug-signed, and the run shows an "Unsigned release" warning.
+
+**Signing locally:** create `app/android/key.properties` (git-ignored) and run `flutter build apk --release`:
+```properties
+storeFile=/absolute/path/to/agni-upload.jks
+storePassword=...
+keyAlias=upload
+keyPassword=...
+```
+
+## 6. First scan
 Create an account (or sign in), finish the short onboarding (profile, goals, Prakriti), then Home → **Baseline scan** →
 grant camera permission. Check the **Camera** card: it shows the camera in use and its frame rate.
 If the phone has several back cameras, tap **Change** to try another. Cover the camera **and** the flash with a fingertip.
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 | Symptom | Meaning / fix |
 |---|---|
 | "None of this phone's back camera option(s) can give apps at least 55 fps" | Android reports ≤ 30 fps to apps for every back camera. Tap *Copy diagnostics* and read `docs/CAMERA_SELECTION.md`. The scan is never run at a lower rate. |
