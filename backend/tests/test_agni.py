@@ -1,17 +1,11 @@
+import uuid
+
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
 
 import dsp_engine as d
-import main
-from storage import MemoryStore
+from tests.helpers import register, scan_payload
 from tests.synth import make_ppg
-
-
-@pytest.fixture()
-def client():
-    main._store = MemoryStore()
-    return TestClient(main.app)
 
 
 def test_bandpass_passband_and_stopband():
@@ -81,43 +75,47 @@ def test_percent_change_sign_convention():
     assert d.hrv_ratio(30, 60) == 0.5
 
 
-def _post(client, tag, uid="u1", **kw):
-    raw, fs, _ = make_ppg(**kw)
-    return client.post("/api/v1/scan/process", json={"user_id": uid, "tag": tag, "fs": fs, "red": raw.tolist()})
+def _post(client, headers, tag, **kw):
+    return client.post("/api/v1/scan/process", headers=headers, json=scan_payload(tag, **kw))
 
 
 def test_api_flow(client):
-    r = _post(client, "Baseline", seed=1, bpm=65, rr_sd_ms=40)
+    uid, h = register(client)
+    r = _post(client, h, "Baseline", seed=1, bpm=65, rr_sd_ms=40)
     assert r.status_code == 200, r.text
     base = r.json(); assert base["sqi"]["passed"]
-    r = _post(client, "Post-Meal", seed=2, bpm=82, rr_sd_ms=15, dicrotic=0.2)
+    r = _post(client, h, "Post-Meal", seed=2, bpm=82, rr_sd_ms=15, dicrotic=0.2)
     test = r.json(); assert test["sqi"]["passed"]
-    c = client.post("/api/v1/scan/compare", json={
+    c = client.post("/api/v1/scan/compare", headers=h, json={
         "baseline_scan_id": base["scan_id"], "test_scan_id": test["scan_id"],
         "intervention_type": "Sitali Pranayama"})
     assert c.status_code == 200, c.text
     body = c.json()
-    assert body["hrv_ratio"] < 1 and body["intervention_id"]
+    assert body["hrv_ratio"] < 1 and body["intervention"]["intervention_id"]
     assert body["interpretation"]["recommendations"]
-    rep = client.get("/api/v1/reports/u1").json()
+    rep = client.get(f"/api/v1/reports/{uid}", headers=h).json()
     assert len(rep["scans"]) == 2 and "raw_signal" not in rep["scans"][0]
     assert len(rep["comparisons"]) == 1 and len(rep["interventions"]) == 1
-    assert main._store.users["u1"]["baseline_rmssd"] is not None
+    assert client.get("/api/v1/me", headers=h).json()["baseline_rmssd"] is not None
 
 
 def test_api_errors(client):
-    assert client.post("/api/v1/scan/process", json={"user_id": "u", "tag": "Nope", "fs": 60, "red": [1.0]}).status_code == 422
-    assert client.post("/api/v1/scan/process", json={"user_id": "u", "tag": "Baseline", "fs": 30, "red": [1.0] * 2000}).status_code == 400
-    assert client.post("/api/v1/scan/compare", json={"baseline_scan_id": "x", "test_scan_id": "y"}).status_code == 404
-    assert client.get("/api/v1/reports/ghost").status_code == 404
-    bad = _post(client, "Baseline", uid="u2", noise=0.0).json()
-    flat = client.post("/api/v1/scan/process", json={"user_id": "u2", "tag": "Post-Meal", "fs": 60, "red": [200.0] * 2400}).json()
+    _, h = register(client)
+    scan = "/api/v1/scan/process"
+    assert client.post(scan, headers=h, json={"tag": "Nope", "fs": 60, "red": [1.0] * 100}).status_code == 422
+    assert client.post(scan, headers=h, json=scan_payload("Baseline", fs_hz=30)).status_code == 422
+    missing = {"baseline_scan_id": str(uuid.uuid4()), "test_scan_id": str(uuid.uuid4())}
+    assert client.post("/api/v1/scan/compare", headers=h, json=missing).status_code == 404
+    assert client.get(f"/api/v1/reports/{uuid.uuid4()}", headers=h).status_code == 403
+    good = _post(client, h, "Baseline", seed=1).json()
+    flat = client.post(scan, headers=h, json={"tag": "Post-Meal", "fs": 60, "red": [200.0] * 2400}).json()
     assert not flat["sqi"]["passed"]
-    assert client.post("/api/v1/scan/compare", json={"baseline_scan_id": bad["scan_id"], "test_scan_id": flat["scan_id"]}).status_code == 422
+    assert client.post("/api/v1/scan/compare", headers=h, json={"baseline_scan_id": good["scan_id"], "test_scan_id": flat["scan_id"]}).status_code == 422
 
 
-def test_api_key_enforced(client, monkeypatch):
-    monkeypatch.setenv("AGNI_API_KEY", "secret")
+def test_bearer_token_enforced(client):
+    uid, h = register(client)
     assert client.get("/health").status_code == 200
-    assert client.get("/api/v1/reports/x").status_code == 401
-    assert client.get("/api/v1/reports/x", headers={"X-API-Key": "secret"}).status_code == 404
+    assert client.get(f"/api/v1/reports/{uid}").status_code == 401
+    assert client.get(f"/api/v1/reports/{uid}", headers={"Authorization": "Bearer wrong"}).status_code == 401
+    assert client.get(f"/api/v1/reports/{uid}", headers=h).status_code == 200
