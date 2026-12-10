@@ -1,0 +1,50 @@
+name: docker
+# Builds the API image exactly as Render does (repo-root context, backend/Dockerfile) and checks it boots.
+on:
+  push:
+    branches: [main]
+    paths: ["backend/**", "db/**", "render.yaml", "docker-compose.yml", ".dockerignore", ".github/workflows/docker.yml"]
+  pull_request:
+    paths: ["backend/**", "db/**", "render.yaml", "docker-compose.yml", ".dockerignore", ".github/workflows/docker.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: backend/Dockerfile
+          push: false
+          load: true
+          tags: agni-pulse-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke test (migrations + /health against Postgres)
+        run: |
+          docker network create agni
+          docker run -d --name db --network agni -e POSTGRES_PASSWORD=ci -e POSTGRES_DB=agni postgres:16
+          for i in $(seq 1 30); do docker exec db pg_isready -U postgres && break; sleep 2; done
+          docker run -d --name api --network agni -p 8000:8000 \
+            -e AGNI_ENV=production -e AGNI_AUTH_MODE=token -e DATABASE_URL=postgresql://postgres:ci@db:5432/agni \
+            agni-pulse-api:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8000/health; then echo; echo "API is healthy"; exit 0; fi
+            sleep 2
+          done
+          echo "::error::API did not become healthy"; docker logs api; exit 1
+      - name: Container logs
+        if: always()
+        run: docker logs api 2>&1 | tail -50 || true
