@@ -119,7 +119,7 @@ class _DiaryScreenState extends State<DiaryScreen> {
         future: _f,
         builder: (c, s) {
           if (s.connectionState != ConnectionState.done)
-            return const LoadingView();
+            return const SkeletonList();
           if (s.hasError) return ErrorView(error: s.error!, onRetry: _reload);
           final (meals, a, postMeal) = s.data!;
           final ranked = ((a['meals'] as List?) ?? const <dynamic>[])
