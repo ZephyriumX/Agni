@@ -5,11 +5,10 @@
 **Your phone camera as a pulse lab.**
 See how your own body responds to meals, coffee, stress and simple practices, with nothing but a smartphone.
 
-[![backend tests](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml/badge.svg)](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml)
+[![backend tests](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml/badge.svg?branch=main)](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml)
 ![Flutter](https://img.shields.io/badge/Flutter-3-02569B?logo=flutter&logoColor=white)
 ![FastAPI](https://img.shields.io/badge/FastAPI-Python%203.11-009688?logo=fastapi&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Supabase-3ECF8E?logo=supabase&logoColor=white)
-![Tests](https://img.shields.io/badge/tests-165%20passing-2E8B6A)
 ![Device](https://img.shields.io/badge/tested%20on-Android%20(realme%20P3%205G)-E2570B)
 
 [![Watch the 72-second demo](docs/media/demo-poster.jpg)](docs/media/agni-pulse-demo.mp4)
@@ -112,7 +111,7 @@ so it can be re-analysed later.
 
 | Level | Result |
 |---|---|
-| Automated tests (pytest, in-memory **and** real PostgreSQL 16, run in CI) | **165 / 165 pass** |
+| Automated tests (pytest, in-memory **and** real PostgreSQL 16, run in CI) | **183 / 183 pass** (live status: [backend CI](https://github.com/ZephyriumX/Agni/actions/workflows/backend.yml?query=branch%3Amain)) |
 | Live end-to-end check against a production-mode server (`scripts/smoke_remote.py`) | **20 / 20 steps pass** |
 | Accuracy on 20 synthetic recordings with known truth (55–93 bpm) | HR error **0.58 bpm** mean (1.45 max) · RMSSD error **5.5 %** mean |
 | Artefact rejection (motion, bursts, noise, pressure steps, flat lines) | **100 / 100** corrupted rejected · **20 / 20** clean accepted |
@@ -223,7 +222,7 @@ flutter run -d <your-iphone> --dart-define=API_BASE_URL=https://<your-api>.onren
 ### 4. Tests
 
 ```bash
-cd backend && pip install -r requirements-dev.txt && python -m pytest -q      # 165 tests
+cd backend && pip install -r requirements-dev.txt && python -m pytest -q      # full suite
 python scripts/smoke_remote.py https://<your-server>                           # live end-to-end check (20 steps)
 ```
 
